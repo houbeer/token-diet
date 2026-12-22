@@ -1,0 +1,22 @@
+cff-version: 1.2.0
+message: "If you refer to this work, please cite it as below."
+title: "Token Diet: Efficient Vision-Language Inference via Adaptive Token Pruning"
+abstract: >-
+  Projector-side adaptive visual-token selection and layer-profiled KV-cache eviction for
+  InternVL3.5-1B. Team Transformers' winning solution (1st place) in the HAICK 2026 VLM Token
+  Pruning Optimisation Challenge, with the exact submitted artifact, a tested refactor and a
+  documented research history.
+type: software
+authors:
+  - family-names: "Beradai"
+    given-names: "Houssameddine Diaelhak"
+    affiliation: "Team Transformers"
+version: 1.0.0
+date-released: 2026-12-21
+license: MIT
+keywords:
+  - vision-language models
+  - visual token pruning
+  - KV-cache eviction
+  - efficient inference
+  - InternVL

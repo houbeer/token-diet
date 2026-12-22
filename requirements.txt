@@ -1,0 +1,7 @@
+# Core (tests and the token_diet package). Install CPU torch for CI:
+#   pip install torch --index-url https://download.pytorch.org/whl/cpu
+torch>=2.1
+pyyaml>=6.0
+pytest>=7.4
+# Figures: matplotlib>=3.8, numpy>=1.24
+# Real-model smoke test (needs the competition's model files): transformers==4.55.4 pillow torchvision einops timm

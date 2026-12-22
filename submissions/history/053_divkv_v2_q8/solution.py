@@ -1,0 +1,356 @@
+"""HAICK 2026 Token Diet - team Transformers (Claude track). DivKV v2.
+
+1. projector   cell-coverage selection: every 4x4 cell of each 16x16 tile keeps its strongest token(s)
+               (local contrast + global distinctiveness + norm), remaining slots compete globally;
+               small images keep a slightly larger share (cheap: compute is a ratio of means).
+2. llm_layer_K text-guided attention pruning: before layer K, the attention that the question tokens
+               would give to each image token at layer K is computed with that layer's frozen q/k
+               projections (read-only, counted as hook cost); each image keeps its top `llm_keep`
+               share, with one guaranteed token per block of consecutive image tokens.
+3. kv_cache    eviction to a budget proportional to the ORIGINAL prompt length (mem_frac), so every
+               setting lands at the same memory ratio. Text (question, history, answers) is protected
+               first; image entries are ranked by attention (latest query + exposure-normalised
+               cumulative) with a share reserved for spread-out coverage, so later turns keep visual
+               context. From turn 2 the per-layer budget is frozen (+ growth): no compounding.
+Defensive: any unexpected metadata falls back to simpler rules; nothing modifies the model.
+"""
+import math
+
+import torch
+import torch.nn.functional as F
+from haick import Keep, Merge  # noqa: F401
+
+
+def _cfg(c, k, d, cast=float):
+    try:
+        v = c.get(k, d)
+        return d if v is None else cast(v)
+    except Exception:
+        return d
+
+
+def _as_int(x, default=None):
+    try:
+        if x is None:
+            return default
+        if isinstance(x, torch.Tensor):
+            return int(x.max().item()) if x.numel() else default
+        if isinstance(x, (list, tuple)):
+            return int(max(x)) if len(x) else default
+        return int(x)
+    except Exception:
+        return default
+
+
+def _z(x):
+    return ((x - x.mean()) / x.std(unbiased=False).clamp_min(1e-5)).clamp(-3, 3)
+
+
+def _top_sorted(score, k):
+    k = max(0, min(int(k), score.numel()))
+    return torch.sort(torch.topk(score, k, sorted=False).indices).values
+
+
+def _block_winners(score, block):
+    """Index of the best element of each contiguous block (last block may be short)."""
+    n = score.numel()
+    pad = (-n) % block
+    s = F.pad(score, (0, pad), value=-float("inf")).view(-1, block)
+    return s.argmax(1) + block * torch.arange(s.shape[0], device=score.device)
+
+
+def _types_list(tt, n):
+    if isinstance(tt, (list, tuple)) and len(tt) == n and all(isinstance(t, str) for t in tt):
+        return list(tt)
+    return None
+
+
+class Solution:
+    def setup(self, model, processor, config, weights_dir):
+        c = config or {}
+        self.p_keep = _cfg(c, "projector_keep", 0.40)
+        self.p_small_bonus = _cfg(c, "small_bonus", 0.08)
+        self.p_norm_w = _cfg(c, "norm_weight", 0.15)
+        self.llm_layer = _cfg(c, "llm_layer", 3, int)
+        self.llm_keep = _cfg(c, "llm_keep", 1.0)
+        self.llm_block = _cfg(c, "llm_block", 16, int)
+        self.llm_queries = _cfg(c, "llm_queries", 32, int)
+        self.mem_frac = _cfg(c, "mem_frac", 0.095)
+        self.kv_keep = _cfg(c, "kv_keep", 0.35)          # fallback when original size is unknown
+        self.kv_min_keep = _cfg(c, "kv_min_keep", 48, int)
+        self.kv_turn_growth = _cfg(c, "kv_turn_growth", 64, int)
+        self.kv_sink = _cfg(c, "kv_sink", 4, int)
+        self.kv_recent = _cfg(c, "kv_recent", 16, int)
+        self.text_share = _cfg(c, "text_share", 0.6)      # max share of the budget for text
+        self.cover_frac = _cfg(c, "cover_frac", 0.3)      # image budget reserved for coverage
+        self.w_last = _cfg(c, "w_last", 1.0)
+        self.w_cum = _cfg(c, "w_cum", 0.5)
+        self.evict_mode = c.get("evict_mode", "v2")
+        self._turn = 1
+        self._layer_budget = {}
+        self._orig_img = 0
+        self._evicted = True
+        self._lm = None
+        try:                                              # read-only references to frozen modules
+            if self.llm_keep < 1.0:
+                self._lm = self._find_lm(model)
+                from transformers.models.qwen3.modeling_qwen3 import apply_rotary_pos_emb
+                self._rope = apply_rotary_pos_emb
+        except Exception:
+            self._lm = None
+
+    @staticmethod
+    def _find_lm(model):
+        cands = []
+        for path in ("model.language_model", "language_model.model", "language_model", "model.model", "model"):
+            obj = model
+            try:
+                for p in path.split("."):
+                    obj = getattr(obj, p)
+            except AttributeError:
+                continue
+            cands.append(obj)
+        for obj in cands:
+            if hasattr(obj, "layers") and hasattr(obj, "rotary_emb"):
+                return obj
+        return None
+
+    # ------------------------------------------------------------------ select
+    @torch.no_grad()
+    def select(self, stage, tokens, info, budget):
+        if stage == "projector":
+            try:
+                t = _as_int(getattr(info, "turn_id", None), 1)
+                if t <= 1 and self._evicted:              # first image of a new conversation
+                    self._new_conversation()
+                self._evicted = False
+                self._orig_img += int(tokens.shape[0])
+                return self._select_projector(tokens)
+            except Exception:
+                return None
+        if self.llm_keep < 1.0 and stage == f"llm_layer_{self.llm_layer}":
+            try:
+                return self._select_llm(tokens, info)
+            except Exception:
+                return None
+        return None
+
+    def _select_projector(self, tokens):
+        n, _ = tokens.shape
+        if self.p_keep >= 1.0 or n <= 1:
+            return None
+        frac = min(1.0, self.p_keep + self.p_small_bonus * max(0.0, 1.0 - n / 1024))
+        k = max(1, int(n * frac))
+        if k >= n:
+            return None
+        x = tokens.float()
+        size = x.norm(dim=-1)
+        u = F.normalize(x, dim=-1)
+        if n % 256:
+            s = _z(1 - u @ F.normalize(u.mean(0), dim=0)) + self.p_norm_w * _z(size)
+            s = s.clone()
+            s[_block_winners(s, 16)] = float("inf")
+            return Keep(_top_sorted(s, max(k, (n + 15) // 16)))
+        # tiles of 16x16 tokens in raster order -> cells of 4x4 tokens
+        grid = torch.arange(n, device=tokens.device).view(-1, 4, 4, 4, 4).transpose(2, 3).reshape(-1, 16)
+        cu = u[grid]                                                  # [cells, 16, d]
+        contrast = 1 - (cu * F.normalize(cu.mean(1, keepdim=True), dim=-1)).sum(-1)
+        distinct = 1 - (cu * F.normalize(u.mean(0), dim=0)).sum(-1)
+        score = 0.6 * _z(contrast) + 0.4 * _z(distinct) + self.p_norm_w * _z(size[grid])
+        reserve = 2 if k >= 2 * grid.shape[0] else 1
+        top = torch.topk(score, reserve, dim=1).indices
+        score = score.scatter(1, top, float("inf"))
+        chosen = _top_sorted(score.flatten(), max(k, grid.shape[0] * reserve))
+        return Keep(torch.sort(grid.flatten()[chosen]).values)
+
+    def _select_llm(self, h, info):
+        types = _types_list(getattr(info, "token_type", None), h.shape[0])
+        if types is None or self._lm is None:
+            return None
+        n = h.shape[0]
+        is_img = torch.tensor([t == "image" for t in types], device=h.device)
+        n_img = int(is_img.sum())
+        if n_img < 32:
+            return None
+        img_pos = [i for i, t in enumerate(types) if t == "image"]
+        last_img = img_pos[-1]
+        q_idx = [i for i in range(last_img + 1, n) if types[i] != "image"][-self.llm_queries:]
+        if not q_idx:
+            q_idx = [n - 1]
+        layer = self._lm.layers[self.llm_layer]
+        attn = layer.self_attn
+        hd = attn.head_dim
+        x = layer.input_layernorm(h)
+        qi = torch.tensor(q_idx, device=h.device)
+        q = attn.q_norm(attn.q_proj(x[qi]).view(len(q_idx), -1, hd)).transpose(0, 1)       # [H, m, d]
+        k = attn.k_norm(attn.k_proj(x).view(n, -1, hd)).transpose(0, 1)                    # [Hkv, n, d]
+        pos = torch.arange(n, device=h.device)
+        cos, sin = self._lm.rotary_emb(x[None], pos[None])
+        _, k = self._rope(k[None], k[None], cos, sin)
+        q, _ = self._rope(q[None], q[None], cos[:, qi], sin[:, qi])
+        q, k = q[0], k[0]
+        rep = q.shape[0] // k.shape[0]
+        k = k.repeat_interleave(rep, 0)
+        sc = torch.matmul(q.float(), k.float().transpose(1, 2)) * (hd ** -0.5)               # [H, m, n]
+        sc = sc.masked_fill(pos[None, None, :] > qi[None, :, None], float("-inf"))
+        p = torch.softmax(sc, -1).mean((0, 1))                                               # [n]
+        # per-image quota (image spans split by non-image tokens)
+        keep_parts = [torch.nonzero(~is_img).flatten()]
+        spans, start = [], None
+        for i, t in enumerate(types + ["<end>"]):
+            if t == "image" and start is None:
+                start = i
+            elif t != "image" and start is not None:
+                spans.append((start, i)); start = None
+        for a, b in spans:
+            s = p[a:b].clone()
+            m = b - a
+            kk = max((m + self.llm_block - 1) // self.llm_block, int(math.ceil(m * self.llm_keep)))
+            if kk >= m:
+                keep_parts.append(torch.arange(a, b, device=h.device)); continue
+            s[_block_winners(s, self.llm_block)] = float("inf")
+            keep_parts.append(a + _top_sorted(s, kk))
+        return Keep(torch.sort(torch.cat(keep_parts)).values)
+
+    # ------------------------------------------------------------------ evict
+    @torch.no_grad()
+    def evict(self, layer, cache_info, attn_stats, budget):
+        try:
+            return self._evict(layer, cache_info, attn_stats, budget)
+        except Exception:
+            try:
+                return self._evict_recency(cache_info, self._target(layer, cache_info, budget))
+            except Exception:
+                return None
+
+    def _turn_now(self, cache_info):
+        t = _as_int(getattr(cache_info, "turn_id", None))
+        if t is None:
+            age = getattr(cache_info, "age", None)
+            if isinstance(age, torch.Tensor) and age.numel() and int(age.max().item()) == 0:
+                t = 1
+        if t is None:
+            t = self._turn
+        if t <= 1 and self._turn != 1:
+            self._new_conversation()
+        return t
+
+    def _target(self, layer, cache_info, budget):
+        n = int(cache_info.length)
+        turn = self._turn_now(cache_info)
+        if turn <= 1 or layer not in self._layer_budget:
+            types = _types_list(getattr(cache_info, "token_type", None), n)
+            if self._orig_img > 0 and types is not None and self.mem_frac < 1.0:
+                n_text = sum(1 for t in types if t != "image")
+                target = int(round(self.mem_frac * (n_text + self._orig_img)))
+            elif self.kv_keep < 1.0:
+                target = int(round(self.kv_keep * n))
+            else:
+                target = n
+            target = max(self.kv_min_keep, target)
+            if turn <= 1:
+                self._layer_budget[layer] = target
+        else:
+            # _orig_img counts only this turn's images (reset in on_new_turn)
+            target = self._layer_budget[layer] + self.kv_turn_growth + int(round(self.mem_frac * self._orig_img))
+        self._evicted = True
+        try:
+            cap = budget.kv_cap(layer)
+            if cap is not None and math.isfinite(float(cap)) and cap > 0:
+                target = min(target, int(cap))
+        except Exception:
+            pass
+        return max(1, min(target, n))
+
+    def _attn_score(self, n, attn_stats):
+        if attn_stats is None:
+            return None
+        parts = []
+        last = getattr(attn_stats, "last", None)
+        cum = getattr(attn_stats, "cumulative", None)
+        if isinstance(last, torch.Tensor) and last.numel() >= n:
+            parts.append((self.w_last, last.reshape(-1, n).float().mean(0) if last.dim() > 1 else last.float()[:n]))
+        if isinstance(cum, torch.Tensor) and cum.numel() >= n:
+            c = cum.reshape(-1, n).float().mean(0) if cum.dim() > 1 else cum.float()[:n]
+            parts.append((self.w_cum, c / torch.arange(n, 0, -1, device=c.device, dtype=c.dtype)))
+        if not parts:
+            return None
+        score = 0
+        for w, s in parts:
+            s = torch.nan_to_num(s, nan=0.0, posinf=0.0, neginf=0.0).clamp_min(0)
+            tot = s.sum()
+            score = score + w * (s / tot if float(tot) > 0 else s)
+        return score
+
+    def _evict(self, layer, cache_info, attn_stats, budget):
+        n = int(cache_info.length)
+        if n <= 0:
+            return None
+        target = self._target(layer, cache_info, budget)
+        if target >= n:
+            return None
+        score = self._attn_score(n, attn_stats)
+        if score is None:
+            return self._evict_recency(cache_info, target)
+        dev = score.device
+        big = float("inf")
+        types = _types_list(getattr(cache_info, "token_type", None), n)
+        pos = torch.arange(n, device=dev)
+        forced = (pos < min(self.kv_sink, target)) | (pos >= n - min(self.kv_recent, target))
+        if self.evict_mode != "v2" or types is None:
+            s = score.clone(); s[forced] = big
+            return Keep(_top_sorted(s, target))
+        is_img = torch.tensor([t == "image" for t in types], device=dev)
+        # 0) forced: attention sinks + recent window (any type)
+        n_forced = int(forced.sum())
+        # 1) text (question / history / answers): protected up to text_share of the budget
+        text_cand = ~is_img & ~forced
+        n_text = min(int(text_cand.sum()), max(0, int(self.text_share * target) - n_forced), target - n_forced)
+        keep_text = _top_sorted(score.masked_fill(~text_cand, -big), n_text) if n_text > 0 else pos[:0]
+        # 2) images: attention ranking with a share reserved for spread-out coverage
+        img_budget = target - n_forced - keep_text.numel()
+        img_idx = torch.nonzero(is_img & ~forced).flatten()
+        if img_budget > 0 and img_idx.numel() > img_budget:
+            si = score[img_idx].clone()
+            n_cover = int(self.cover_frac * img_budget)
+            if n_cover > 0:
+                si[_block_winners(si, max(1, math.ceil(img_idx.numel() / n_cover)))] = big
+            keep_img = img_idx[_top_sorted(si, img_budget)]
+        elif img_budget > 0:
+            keep_img = img_idx
+        else:
+            keep_img = pos[:0]
+        keep = torch.cat([torch.nonzero(forced).flatten(), keep_text, keep_img])
+        left = target - keep.numel()
+        if left > 0:                                       # unused budget (e.g. few images): best of the rest
+            rest = torch.ones(n, dtype=torch.bool, device=dev); rest[keep] = False
+            keep = torch.cat([keep, _top_sorted(score.masked_fill(~rest, -big), min(left, int(rest.sum())))])
+        return Keep(torch.sort(keep).values)
+
+    def _evict_recency(self, cache_info, target):
+        n = int(cache_info.length)
+        if target >= n:
+            return None
+        sink = min(self.kv_sink, target)
+        dev = torch.device("cpu")
+        for name in ("turn_id", "image_id", "age"):
+            v = getattr(cache_info, name, None)
+            if isinstance(v, torch.Tensor):
+                dev = v.device
+                break
+        keep = torch.cat([torch.arange(sink, device=dev), torch.arange(n - (target - sink), n, device=dev)])
+        return Keep(torch.unique(keep))
+
+    # ------------------------------------------------------------------ turns
+    def on_new_turn(self, turn_id, info, budget):
+        try:
+            self._turn = int(turn_id)
+        except Exception:
+            self._turn = 2
+        self._orig_img = 0
+        return None
+
+    def _new_conversation(self):
+        self._turn = 1
+        self._layer_budget = {}
+        self._orig_img = 0

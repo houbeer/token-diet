@@ -1,0 +1,5 @@
+team: "Transformers"          # your team name, exactly as registered: do not change it
+method_type: heuristic  # heuristic | learned | hybrid (learned and hybrid must ship weights/)
+stages: [projector, kv_cache]   # keep only the stages your method uses
+uses_weights: false     # true if your zip has a weights/ folder (required for learned and hybrid)
+seed: 42

@@ -1,0 +1,6 @@
+# Full model through the same hooks: nothing is pruned or evicted.
+# Useful as a harness sanity check (predictions should match dev_full_cache up to fp16 ties).
+adapt_mode: none
+projector_keep: 1.0
+mem_frac: 1.0
+kv_keep: 1.0

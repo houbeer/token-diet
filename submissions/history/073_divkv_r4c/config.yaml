@@ -1,0 +1,25 @@
+# DivKV r4 variant r4c: r4b + span40 (Codex) for single-image prompts (team Transformers)
+projector_keep: 0.40    # share of each image's tokens kept after the projector (cell-coverage selection)
+small_bonus: 0.08       # extra share for small images (fewer than 1024 tokens)
+norm_weight: 0.15
+llm_layer: 3            # text-guided attention pruning before this LLM layer
+llm_keep: 0.45          # share of each image's remaining tokens kept there
+llm_block: 16           # one guaranteed token per block of consecutive image tokens
+llm_queries: 8         # question tokens used as queries
+mem_frac: 0.095         # KV budget per layer = mem_frac x ORIGINAL prompt length (turn 1)
+kv_keep: 0.35           # fallback budget share when the original length is unknown
+kv_min_keep: 48
+kv_turn_growth: 64      # later turns: frozen turn-1 budget + this (+ mem_frac x new images)
+kv_sink: 4
+kv_recent: 16
+text_share: 0.6         # text (question/history/answers) protected up to this share of the budget
+cover_frac: 0.3         # share of the image budget reserved for spread-out coverage
+w_last: 1.0
+w_cum: 0.5
+evict_mode: v2
+layer_profile: [0.25, 0.25, 0.25, 0.25, 0.25, 0.25, 0.25, 0.25, 0.8, 0.8, 0.8, 0.8, 0.8, 1.9, 1.9, 1.9, 1.9, 1.9, 1.35, 1.35, 1.35, 1.35, 1.35, 1.35, 1.35, 1.35, 1.35, 1.35]
+
+image_fair: true        # several images: divide the image budget of the cache between them
+comp_target: 0.14       # several images: LLM prefill cost to aim for, as a share of the unpruned prompt (0 = off)
+llm_keep_max: 0.8
+body_queries: 16        # 16 = span40 (Codex): one image span also uses earlier question tokens

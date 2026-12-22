@@ -1,0 +1,10 @@
+arm,submission,contract,n_common80,local_common80_single,n_full,local_full_single,official_public_single,source
+Grid40,26,projector only,80,90.5,,,92.9,codex/results/round2/token-diet-r2/runs/gpu0-grid40_kv50-grid40_kv35-grid40-divkv/plan_a/grid40.jsonl
+DivKV v1,30,projector only,80,77.6,,,81.3,codex/results/round2/token-diet-r2/runs/gpu0-grid40_kv50-grid40_kv35-grid40-divkv/plan_a/divkv.jsonl
+Progressive,25,projector + 1 LLM cut (L4),80,88.9,,,81.8,codex/results/round2/token-diet-r2/runs/gpu1-grid30_kv50-progressive_kv50-grid30-progressive/plan_a/progressive.jsonl
+DivKV v2 q8,53,projector + 1 LLM cut (L3),80,99.0,637,88.1,83.7,claude/results/round3/claude_runs/q8__full.jsonl
+r3a,63,projector + 1 LLM cut (L3),80,99.0,637,88.3,83.8,gemini/round7/results/r7/full_dev/r3a@keep.jsonl
+r4c,73,projector + 1 LLM cut (L3),80,97.9,637,89.7,83.8,claude/results/round4/claude_runs/r4c__full.jsonl
+Folio Line,91,routed: L0 + L14 cuts on text-rich images,80,105.5,637,95.4,86.1,gemini/results/round6/r6/full_dev/folio_line@keep.jsonl
+G7,106,routed: L1 + L13 cuts on text-rich images,80,107.0,637,93.6,74.6,gemini/results/round6/r6/full_dev/G7_L1PageR3a@keep.jsonl
+R7_1_MTKV,119,projector + 1 LLM cut (L3),80,99.0,637,88.5,83.9,gemini/round7/results/r7/full_dev/R7_1_MTKV@keep.jsonl

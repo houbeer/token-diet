@@ -1,0 +1,6 @@
+team: Transformers
+method_type: heuristic
+stages:
+- projector
+uses_weights: false
+seed: 42

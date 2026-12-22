@@ -1,0 +1,7 @@
+team: Transformers
+method_type: heuristic
+stages:
+- projector
+- kv_cache
+uses_weights: false
+seed: 42

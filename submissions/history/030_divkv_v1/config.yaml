@@ -1,0 +1,11 @@
+# DivKV v1 (team Transformers, Claude track). Passed to Solution.setup() as a dict.
+projector_keep: 0.25      # fraction of each image's visual tokens kept (max-min diversity selection)
+projector_min_keep: 16    # never fewer visual tokens per image
+kv_keep: 0.35             # fraction of each layer's cache kept after turn-1 prefill
+kv_min_keep: 64           # per-layer floor for the cache after eviction
+kv_turn_growth: 64        # later turns: per-layer budget = turn-1 budget + this (no compounding)
+kv_sink: 4                # first positions always kept (attention sinks)
+kv_recent: 24             # most recent positions always kept (question + generation prompt)
+w_last: 1.0               # weight of the latest query's attention
+w_cum: 0.5                # weight of exposure-normalised cumulative attention
+layer_slope: 0.0          # >0 gives early layers a larger share of the cache (pyramid)

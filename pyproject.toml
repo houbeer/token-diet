@@ -1,0 +1,33 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "token-diet"
+version = "1.0.0"
+description = "Adaptive visual-token pruning and KV-cache eviction for InternVL3.5-1B (1st place, HAICK 2026 VLM Token Pruning Optimisation Challenge)"
+readme = "README.md"
+license = { text = "MIT" }
+authors = [{ name = "Beradai Houssameddine Diaelhak" }]
+requires-python = ">=3.10"
+dependencies = ["torch>=2.1", "pyyaml>=6.0"]
+keywords = ["vision-language models", "token pruning", "kv-cache", "efficient inference", "internvl"]
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "License :: OSI Approved :: MIT License",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=7.4"]
+figures = ["matplotlib>=3.8", "numpy>=1.24"]
+# Real-model smoke test only (needs the competition's model files):
+model = ["transformers==4.55.4", "pillow>=10", "torchvision>=0.16", "einops", "timm"]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src", "."]
+addopts = "-q -p no:cacheprovider"

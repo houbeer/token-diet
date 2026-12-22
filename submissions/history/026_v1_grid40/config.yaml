@@ -1,0 +1,8 @@
+projector_keep: 0.4
+small_bonus: 0.0
+norm_weight: 0.15
+merge: false
+llm_layer: 4
+llm_keep: 1.0
+query_weight: 0.35
+kv_keep: 1.0

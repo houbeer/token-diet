@@ -1,0 +1,41 @@
+MIT License
+
+Copyright (c) 2026 Beradai Houssameddine Diaelhak
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+-------------------------------------------------------------------------------
+Scope of this licence
+
+This licence covers the code, documentation, figures and result tables written
+for this project by Team Transformers. It does NOT cover, and this repository
+does NOT contain:
+
+  * the InternVL3.5-1B model, its weights or its code (see its own licence);
+  * the HAICK 2026 competition data, labels, reference caches, templates,
+    scoring scripts or runner, which belong to the organizers;
+  * any third-party paper, dataset or benchmark cited in docs/.
+
+Benchmark names (DocVQA, ChartQA, CountBench, ...) are used only to describe
+results.
+
+The hook signatures and the manifest fields in the submission folders follow the
+organizers' submission template, which is required for any entry. Comment lines
+copied from that template remain in some archived manifests, unchanged, so that
+the archived files stay byte-identical to what was submitted.

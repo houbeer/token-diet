@@ -1,0 +1,38 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+.pytest_cache/
+.venv/
+venv/
+env/
+
+# Local work, never published
+.work/
+runs/
+*.log
+
+# Competition material and models: never commit (not ours to redistribute)
+competition_data/
+dev_tools/
+dev_full_cache/
+models/
+*.safetensors
+*.bin
+*.pt
+*.pth
+*.ckpt
+*.onnx
+
+# Secrets
+.env
+*.pem
+*.key
+kaggle.json
+
+# Editors / OS
+.vscode/
+.idea/
+.DS_Store
