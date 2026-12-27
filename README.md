@@ -1,36 +1,59 @@
-# Token Diet: Efficient Vision-Language Inference via Adaptive Token Pruning
+# Token Diet
 
-**1st place, HAICK 2026 VLM Token Pruning Optimisation Challenge (Team Transformers).**
-A training-free inference policy that makes a frozen InternVL3.5-1B vision-language model
-cheaper to run. It drops most visual tokens before the language model and compresses the
-KV cache layer by layer, while keeping the model's answers.
+**Makes a vision-language model cheaper to run, without training it again.** 1st place in the HAICK 2026 VLM Token Pruning Optimisation Challenge (Team Transformers).
 
-| Winning submission #159 (official) | |
+<picture>
+  <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="assets/token-diet-phone-dark.svg">
+  <source media="(max-width: 600px)" srcset="assets/token-diet-phone-light.svg">
+  <source media="(prefers-color-scheme: dark)" srcset="assets/token-diet-dark.svg">
+  <img src="assets/token-diet-light.svg" width="100%" alt="Token Diet, 1st place at HAICK 2026. 68.8% less compute, 93.7% of single-image accuracy kept. An X-ray drawing keeps 28% of its squares and a blood test keeps 42%.">
+</picture>
+
+<sub>Illustration: the same selection rule, run on the pixels of two sample images. The real one works on the model's own tokens.</sub>
+
+A vision-language model cuts every image into hundreds of visual tokens and reads them all. Most of them add little. Token Diet does two things to a frozen InternVL3.5-1B:
+
+1. **Before the language model**, it keeps only 28 to 42% of the visual tokens. Every region of the image stays covered, and images with text keep more.
+2. **While the model answers**, it shrinks the KV cache layer by layer to about 9% of the prompt, and lets it grow as the conversation continues.
+
+## Results
+
+Official result of the winning submission, #159. Accuracy is the share of the full model's accuracy that is kept.
+
+| | Token Diet |
 |---|---:|
-| **Final rank** | **1st** |
-| Combined final score | **70.2178** |
-| Single-image accuracy retained (vs the full model) | **93.7%** |
-| Compute saved (worst setting) | **68.8%** |
-| Multi-image / multi-turn accuracy retained | 100% / 68.2% |
-| Public / private score | 75.62 / 67.76 |
+| **Final rank** | **1st**, 70.22 points (runner-up: 67.86) |
+| **Compute saved**, worst setting | **68.8%** |
+| Accuracy kept, one image | **93.7%** |
+| Accuracy kept, several images | 100% |
+| Accuracy kept, long conversations | 68.2% |
 
-*The combined score is 2.35 points above the runner-up (67.86). Single-image retention of 93.7% is the highest
-of all 13 recorded team submissions.*
+Long conversations are the weak spot: almost a third of the accuracy is lost there. The combined score is explained in [the winning solution](docs/winning_solution.md).
 
-## What I built
+## Try it
 
-* **Projector-side token selection.** Each image's visual tokens are scored by local contrast,
-  distinctiveness and norm, with guaranteed spatial coverage. The keep ratio adapts from 28%
-  (photos) to 42% (text-rich images) using a one-number text-richness signal.
-* **Layer-profiled, multi-turn KV-cache eviction.** Each layer keeps about 9% of the prompt on
-  average, with attention sinks, recent tokens and text protected and fair per-image quotas. The
-  budget grows over dialogue turns.
-* **An evidence-driven decision.** Across 8 rounds, local evaluation over-predicted every method
-  that pruned *inside* the LLM. The winning design moved all pruning to before the LLM.
-* **Reproducible packaging.** The exact submitted artifact (SHA-256), a refactor tested for
-  equivalence against it, 60 CPU tests in CI, and figures regenerated from CSVs.
+No GPU, model or competition data needed. Python 3.10 or newer.
 
-## Architecture
+```bash
+git clone https://github.com/houbeer/token-diet && cd token-diet
+pip install torch --index-url https://download.pytorch.org/whl/cpu
+pip install -e ".[dev]"
+pytest
+```
+
+You should see 60 tests pass, in about 40 seconds on a CPU. They run the selection and the cache policy on synthetic data, and check that the readable code in `src/` gives the same results as the submitted archive.
+
+```bash
+# Check that the winning archive is intact
+cd submissions/winning && sha256sum -c SHA256SUMS && cd ../..
+
+# Draw every figure again from results/
+pip install -e ".[figures]" && python scripts/make_figures.py
+```
+
+Running it on the real model needs the model weights and the competition files, which are not included. See [reproducibility](docs/reproducibility.md).
+
+## How it works
 
 ```mermaid
 flowchart LR
@@ -46,9 +69,22 @@ flowchart LR
     EV --> KV
 ```
 
-Details: [architecture](docs/architecture.md) · [winning solution](docs/winning_solution.md)
+Each image token is scored by how much it differs from its neighbours and from the whole image, plus a little for its size. The two best tokens of every small region are always kept. One number, measured on the thumbnail, tells text-rich images from photos and sets the budget.
 
-## Final-day results
+More: [architecture](docs/architecture.md), [winning solution](docs/winning_solution.md)
+
+## The idea that won
+
+![Single-image accuracy of each submission, locally and officially](figures/local_vs_official_single.png)
+
+Our local tests were too optimistic about every method that removed tokens *inside* the language model. On the official data, those submissions kept **7 to 32 points less** single-image accuracy than on our 80 local samples. Methods that removed tokens *before* it held up. So for the final day I moved all token removal to before the language model, and that submission won.
+
+This fits the pattern but does not prove the cause: [methodology](docs/methodology.md), [failure analysis](docs/failure_analysis.md).
+
+## Go deeper
+
+<details>
+<summary><b>The final day: five submissions compared</b></summary>
 
 ![Final-day results](figures/final_day.png)
 
@@ -70,18 +106,10 @@ the most single-image accuracy. R8_2's private and combined scores were not reco
 repository does not explain why Final A's combined score ranked first
 ([analysis](docs/winning_solution.md#final-day-results-in-context)).
 
-## The key observation behind the design
+</details>
 
-![Local vs official](figures/local_vs_official_single.png)
-
-On the same 80 dev samples, every submission that cut inside the LLM retained **7–32 points less**
-single-image accuracy on the official split than locally. Two of the best local arms were among
-the worst official ones. Projector-only submissions retained slightly more than locally. The
-final-day results fit this pattern: the late-cut R8_8 fell from 92.6% in a team-reported full-dev run to 79.9%
-officially. They do not prove its cause ([methodology](docs/methodology.md),
-[failure analysis](docs/failure_analysis.md)).
-
-## Research journey
+<details>
+<summary><b>Eight rounds, seven families of ideas</b></summary>
 
 Eight rounds, seven families of ideas ([history](docs/experiment_history.md),
 [registry of 39 candidates](experiments/registry.csv)):
@@ -98,7 +126,10 @@ Eight rounds, seven families of ideas ([history](docs/experiment_history.md),
 
 ![All official submissions](figures/official_submissions.png)
 
-## What failed, and what it taught
+</details>
+
+<details>
+<summary><b>What failed, and what it taught</b></summary>
 
 * **Folio Line (#91)**: best locally, 2.4 points below the control (#63) officially. The
   worst-setting rule charged it for single-image dialogues, which the dev split did not contain.
@@ -112,23 +143,10 @@ Eight rounds, seven families of ideas ([history](docs/experiment_history.md),
 * **Learned scoring**: a scorer that captured 76% of future attention did not beat the heuristic on
   held-out answers.
 
-## Reproducibility
+</details>
 
-Checked on 2026-12-21 (Python 3.12, CPU; also in a fresh clone):
-
-```bash
-pip install torch --index-url https://download.pytorch.org/whl/cpu
-pip install -e ".[dev]"
-cd submissions/winning && sha256sum -c SHA256SUMS && cd ../..   # exact winning archive is intact
-pytest                                                          # 60 tests: unit, synthetic equivalence, packaging
-pip install -e ".[figures]" && python scripts/make_figures.py   # regenerate all figures from results/
-```
-
-Exact artifact: `submissions/winning/archive/HAICK_Transformers_final_A_AdaptiveProjector.zip`, SHA-256
-`ca3a558ef717a1f48fabd0eca9979a2f124181860590697e339cb25ae1048731`. What the tests do and do not show:
-[reproducibility](docs/reproducibility.md).
-
-## Repository layout
+<details>
+<summary><b>Repository layout</b></summary>
 
 ```
 submissions/winning/   exact #159 archive + extracted files + SHA256SUMS (source of truth)
@@ -143,7 +161,9 @@ docs/                  architecture, method, methodology, history, failures, rel
 experiments/           registry of all 39 candidates
 ```
 
-## Limitations
+</details>
+
+## Limits
 
 * **Single model, single competition.** All results are for InternVL3.5-1B under this challenge's
   scoring and data. Nothing here shows that the design generalises.
@@ -155,7 +175,7 @@ experiments/           registry of all 39 candidates
   synthetic hook calls and two real-model samples. The archive remains the reference.
 * Competition data, labels, model weights and the organizers' scripts are not included.
 
-## Attribution
+## Credits
 
 Developed by **Beradai Houssameddine Diaelhak** as part of Team Transformers, working with AI coding assistants
 (Anthropic's Claude, OpenAI's Codex and Google's Gemini). The `claude`, `codex` and `gemini` track
@@ -163,7 +183,7 @@ names refer to the assistant each line of work was developed with.
 
 Thanks to:
 
-* the **HAICK 2026 organizers** for the challenge, data, scoring and leaderboard,;
+* the **HAICK 2026 organizers** for the challenge, data, scoring and leaderboard;
 * the **InternVL** and **Qwen** teams for the open model;
 * the authors of H2O, StreamingLLM, FastV, DivPrune and the other work discussed in
   [related work](docs/research_review.md);
